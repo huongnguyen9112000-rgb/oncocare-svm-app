@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: oncocare-svm-app
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.3
+      # Gói miễn phí dùng ổ đĩa tạm: tài khoản/lịch sử mất khi khởi động lại.
+      # Nếu gắn Render Disk, đặt DATA_DIR trỏ tới thư mục mount (ví dụ /var/data).
+      # - key: DATA_DIR
+      #   value: /var/data
