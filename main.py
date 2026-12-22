@@ -168,9 +168,10 @@ def get_model(kernel: Optional[str]):
     raise HTTPException(status_code=422, detail={"code": "unknown_kernel"})
 
 # ====================== Accounts & sessions ======================
-# Uses only the standard library (sqlite3 + scrypt), no extra packages needed.
-# NOTE: on Render's free plan the disk is ephemeral, so accounts are wiped on every
-# redeploy/restart. Attach a Render Disk and set DATA_DIR to its mount path to keep them.
+# Storage: if the DATABASE_URL environment variable is set (e.g. a free Neon/Supabase PostgreSQL URL)
+# accounts are stored there and survive restarts. Otherwise a local SQLite file is used.
+# NOTE: on Render's free plan the local disk is ephemeral, so SQLite accounts are wiped on every
+# restart/redeploy. Set DATABASE_URL (recommended) or attach a Render Disk and set DATA_DIR.
 REQUIRE_LOGIN = os.getenv("REQUIRE_LOGIN", "1").strip().lower() not in ("0", "false", "no")
 COOKIE_NAME = "onco_session"
 SESSION_SHORT = 60 * 60 * 12          # 12 hours (browser-session cookie)
@@ -185,28 +186,59 @@ except OSError:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
 DB_PATH = DATA_DIR / "oncocare.db"
 
+DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
+USE_PG = DATABASE_URL.startswith(("postgres://", "postgresql://"))
+if USE_PG:
+    import psycopg2
+    import psycopg2.extras
+    DB_INTEGRITY_ERRORS = (psycopg2.IntegrityError,)
+else:
+    DB_INTEGRITY_ERRORS = (sqlite3.IntegrityError,)
+
+class _PGConn:
+    """Gives a psycopg2 connection the same tiny interface used with sqlite (`?` placeholders)."""
+    def __init__(self, conn):
+        self.conn = conn
+        self.cur = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
+    def execute(self, sql, params=()):
+        self.cur.execute(sql.replace("?", "%s"), params)
+        return self.cur
+
 @contextmanager
 def db():
-    conn = sqlite3.connect(DB_PATH, timeout=10)
-    conn.row_factory = sqlite3.Row
-    try:
-        yield conn
-        conn.commit()
-    finally:
-        conn.close()
+    if USE_PG:
+        conn = psycopg2.connect(DATABASE_URL, connect_timeout=15)
+        try:
+            yield _PGConn(conn)
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+    else:
+        conn = sqlite3.connect(DB_PATH, timeout=10)
+        conn.row_factory = sqlite3.Row
+        try:
+            yield conn
+            conn.commit()
+        finally:
+            conn.close()
 
 def init_db():
+    pk = "SERIAL PRIMARY KEY" if USE_PG else "INTEGER PRIMARY KEY AUTOINCREMENT"
+    big = "BIGINT" if USE_PG else "INTEGER"
     with db() as c:
-        c.execute("""CREATE TABLE IF NOT EXISTS users (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
+        c.execute(f"""CREATE TABLE IF NOT EXISTS users (
+            id {pk},
             username TEXT NOT NULL UNIQUE,
             full_name TEXT NOT NULL,
             password_hash TEXT NOT NULL,
-            created_at INTEGER NOT NULL)""")
-        c.execute("""CREATE TABLE IF NOT EXISTS sessions (
+            created_at {big} NOT NULL)""")
+        c.execute(f"""CREATE TABLE IF NOT EXISTS sessions (
             token_hash TEXT PRIMARY KEY,
-            user_id INTEGER NOT NULL,
-            expires_at INTEGER NOT NULL)""")
+            user_id {big} NOT NULL,
+            expires_at {big} NOT NULL)""")
 
 init_db()
 
@@ -320,10 +352,11 @@ def auth_register(payload: RegisterRequest, request: Request, response: Response
     full_name = " ".join(payload.full_name.split())[:60] or username
     try:
         with db() as c:
-            cur = c.execute("INSERT INTO users (username, full_name, password_hash, created_at) VALUES (?, ?, ?, ?)",
+            cur = c.execute("INSERT INTO users (username, full_name, password_hash, created_at) VALUES (?, ?, ?, ?)"
+                            + (" RETURNING id" if USE_PG else ""),
                             (username.lower(), full_name, hash_password(pw), int(time.time())))
-            uid = cur.lastrowid
-    except sqlite3.IntegrityError:
+            uid = cur.fetchone()["id"] if USE_PG else cur.lastrowid
+    except DB_INTEGRITY_ERRORS:
         raise HTTPException(status_code=409, detail={"code": "username_taken"})
     set_session_cookie(request, response, create_session(uid, False), False)
     return {"user": {"id": uid, "username": username.lower(), "full_name": full_name}}
