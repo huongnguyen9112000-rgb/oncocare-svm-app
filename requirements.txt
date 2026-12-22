@@ -5,3 +5,4 @@ numpy
 joblib
 pydantic
 psycopg2-binary
+PyJWT[crypto]

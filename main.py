@@ -17,6 +17,7 @@ import numpy as np
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
+from sso_client import SSOClient
 
 BASE_DIR = Path(__file__).resolve().parent
 MODEL_PATH = BASE_DIR / "breast_cancer_svm.joblib"
@@ -313,6 +314,8 @@ GUEST = {"id": 0, "username": "guest", "full_name": ""}
 def current_user(request: Request) -> dict:
     if not REQUIRE_LOGIN:
         return GUEST
+    if getattr(request.state, "api_client", None):      # bên thứ ba có Bearer token hợp lệ từ SSO
+        return {**GUEST, "username": request.state.api_client["client"]}
     user = user_from_request(request)
     if not user:
         raise HTTPException(status_code=401, detail={"code": "unauthorized"})
@@ -328,11 +331,41 @@ class LoginRequest(BaseModel):
     password: str
     remember: bool = False
 
+def hub_login(request: Request, ident: dict, response: Response):
+    """Đăng nhập tập trung: ánh xạ tài khoản hub sang một dòng trong bảng users rồi cấp cookie phiên như thường."""
+    username = "hub_" + ident["sub"]
+    full_name = " ".join(ident["name"].split())[:60] or username
+    uid = None
+    with db() as c:
+        row = c.execute("SELECT id FROM users WHERE username = ?", (username,)).fetchone()
+        if row:
+            uid = row["id"]
+            c.execute("UPDATE users SET full_name = ? WHERE id = ?", (full_name, uid))
+    if uid is None:
+        try:
+            with db() as c:
+                cur = c.execute("INSERT INTO users (username, full_name, password_hash, created_at) VALUES (?, ?, ?, ?)"
+                                + (" RETURNING id" if USE_PG else ""),
+                                (username, full_name, hash_password(secrets.token_urlsafe(32)), int(time.time())))
+                uid = cur.fetchone()["id"] if USE_PG else cur.lastrowid
+        except DB_INTEGRITY_ERRORS:   # hai yêu cầu cùng lúc: dòng đã được tạo
+            with db() as c:
+                uid = c.execute("SELECT id FROM users WHERE username = ?", (username,)).fetchone()["id"]
+    set_session_cookie(request, response, create_session(uid, False), False)
+    return response
+
+
+sso = SSOClient(on_login=hub_login).install(app)
+# Cổng API (tùy chọn): đặt SSO_PROTECT_API=1 để chỉ nhận người đã đăng nhập hoặc Bearer token từ SSO.
+sso.protect_api(app, [r"^/predict", r"^/predict_batch", r"^/kernels", r"^/reference"], "da2:predict",
+                session_ok=lambda r: user_from_request(r) is not None)
+
+
 @app.get("/auth/me")
 def auth_me(request: Request, response: Response):
     response.headers["Cache-Control"] = "no-store"
     user = user_from_request(request) if REQUIRE_LOGIN else GUEST
-    return {"require_login": REQUIRE_LOGIN, "user": user}
+    return {"require_login": REQUIRE_LOGIN, "user": user, "hub": sso.enabled}
 
 @app.post("/auth/register")
 def auth_register(payload: RegisterRequest, request: Request, response: Response):
@@ -1057,6 +1090,7 @@ input[type=checkbox] { width: 17px; height: 17px; accent-color: var(--teal); cur
         <label class="remember only-login"><input type="checkbox" id="auRemember"> <span data-i18n="au_remember"></span></label>
         <div class="auth-err" id="authErr"></div>
         <button type="submit" class="btn btn-primary" id="auBtn"></button>
+        <a class="btn" id="auHub" href="/sso/login" style="display:none;margin-top:8px;justify-content:center;text-decoration:none">Tiếp tục với tài khoản chung</a>
       </form>
       <p class="auth-switch"><span id="auSwitchTxt"></span><a id="auSwitchLnk"></a></p>
       <p class="auth-priv"><i class="fa-solid fa-lock"></i> <span data-i18n="au_privacy"></span></p>
@@ -1879,6 +1913,7 @@ async function boot() {
   let me = { require_login: true, user: null };
   try { me = await (await fetch('/auth/me')).json(); } catch (e) {}
   REQUIRE_LOGIN = me.require_login; USER = me.user;
+  if (me.hub) $('auHub').style.display = 'flex';
   document.body.classList.remove('booting');
   if (!USER) { $('auth').classList.add('show'); return; }
   setupUserChip(); init();
