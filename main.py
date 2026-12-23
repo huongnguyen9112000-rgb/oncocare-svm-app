@@ -366,8 +366,9 @@ sso.protect_api(app, [r"^/predict", r"^/predict_batch", r"^/kernels", r"^/refere
 @app.get("/auth/me")
 def auth_me(request: Request, response: Response):
     response.headers["Cache-Control"] = "no-store"
-    user = user_from_request(request) if REQUIRE_LOGIN else GUEST
-    return {"require_login": REQUIRE_LOGIN, "user": user, "hub": sso.enabled}
+    # Guest vẫn dùng được toàn bộ chức năng công khai, nhưng không ẩn mất lựa chọn đăng nhập/đăng ký.
+    user = user_from_request(request)
+    return {"require_login": REQUIRE_LOGIN, "user": user, "hub": sso.enabled, "guest_mode": not REQUIRE_LOGIN}
 
 @app.post("/auth/register")
 def auth_register(payload: RegisterRequest, request: Request, response: Response):
@@ -1093,6 +1094,7 @@ input[type=checkbox] { width: 17px; height: 17px; accent-color: var(--teal); cur
         <div class="auth-err" id="authErr"></div>
         <button type="submit" class="btn btn-primary" id="auBtn"></button>
         <a class="btn" id="auHub" href="/sso/login" style="display:none;margin-top:8px;justify-content:center;text-decoration:none">Tiếp tục với tài khoản chung</a>
+        <button type="button" class="btn" id="auGuest" style="display:none;margin-top:8px;width:100%">Truy cập nhanh (Chế độ Khách)</button>
       </form>
       <p class="auth-switch"><span id="auSwitchTxt"></span><a id="auSwitchLnk"></a></p>
       <p class="auth-priv"><i class="fa-solid fa-lock"></i> <span data-i18n="au_privacy"></span></p>
@@ -1916,6 +1918,13 @@ async function boot() {
   try { me = await (await fetch('/auth/me')).json(); } catch (e) {}
   REQUIRE_LOGIN = me.require_login; USER = me.user;
   if (me.hub) $('auHub').style.display = 'flex';
+  if (me.guest_mode) $('auGuest').style.display = 'block';
+  $('auGuest').addEventListener('click', () => {
+    USER = { id: 0, username: 'guest', full_name: 'Khách' };
+    $('auth').classList.remove('show');
+    setupUserChip();
+    init();
+  });
   document.body.classList.remove('booting');
   if (!USER) { $('auth').classList.add('show'); return; }
   setupUserChip(); init();
