@@ -173,7 +173,9 @@ def get_model(kernel: Optional[str]):
 # accounts are stored there and survive restarts. Otherwise a local SQLite file is used.
 # NOTE: on Render's free plan the local disk is ephemeral, so SQLite accounts are wiped on every
 # restart/redeploy. Set DATABASE_URL (recommended) or attach a Render Disk and set DATA_DIR.
-REQUIRE_LOGIN = os.getenv("REQUIRE_LOGIN", "1").strip().lower() not in ("0", "false", "no")
+# Guest Mode mặc định: cho phép dự đoán/phân tích không cần tài khoản.
+# Đặt REQUIRE_LOGIN=1 trên môi trường triển khai nếu muốn bật lại cổng đăng nhập.
+REQUIRE_LOGIN = os.getenv("REQUIRE_LOGIN", "0").strip().lower() not in ("0", "false", "no")
 COOKIE_NAME = "onco_session"
 SESSION_SHORT = 60 * 60 * 12          # 12 hours (browser-session cookie)
 SESSION_LONG = 60 * 60 * 24 * 30      # 30 days ("remember me")
