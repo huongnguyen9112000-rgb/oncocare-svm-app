@@ -1932,6 +1932,24 @@ def home_page():
 def health():
     return {"status": "ok", "model_version": metadata["model_version"]}
 
+@app.get("/ready")
+def readiness():
+    """Readiness tách khỏi liveness: kiểm tra model đã nạp, DB đọc được và trạng thái huấn luyện kernel."""
+    try:
+        with db() as connection:
+            connection.execute("SELECT 1").fetchone()
+    except Exception as exc:  # noqa: BLE001 - không đưa connection string ra ngoài
+        raise HTTPException(status_code=503, detail={"status": "not_ready", "reason": type(exc).__name__})
+    return {
+        "status": "ready",
+        "model_loaded": model is not None,
+        "model_version": metadata["model_version"],
+        "database": "postgresql" if USE_PG else "sqlite",
+        "kernel_training": "ready" if KERNEL_STATE["ready"] else "running",
+        "available_kernels": [DEFAULT_KERNEL] + sorted(KERNEL_MODELS),
+    }
+
+
 @app.get("/metadata")
 def get_metadata():
     return metadata
